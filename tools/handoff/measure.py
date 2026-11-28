@@ -331,14 +331,47 @@ def slugify(name: str) -> str:
     return s or "main"
 
 
-def note_header(project: Path, slug: str) -> str:
-    """Шапка записки нити (или старого единого файла) — чтобы не читать её отдельным обращением."""
-    threads = project / "docs" / "handoff"
-    f = threads / f"{slug}.md" if threads.is_dir() else project / "docs" / "HANDOFF.md"
-    if not f.exists():
-        return f"записка: {f.relative_to(project)} — нет (новая)"
-    head = "".join(f.read_text(encoding="utf-8").splitlines(keepends=True)[:6])
-    return f"записка: {f.relative_to(project)}\n{head}"
+def note_thread(text: str) -> str:
+    """База нити записки: строка «Название чата (база):», иначе «нить: …» в шапке; '' — записка старого вида."""
+    m = re.search(r"^Название чата \(база\):\s*(.+?)\s*$", text, re.M)
+    if m:
+        return m.group(1)
+    m = re.search(r"^# HANDOFF[^\n]*?·\s*нить:\s*(.+?)\s*(?:·|$)", text, re.M)
+    return m.group(1) if m else ""
+
+
+def note_layout(project: Path, slug: str) -> dict:
+    """Формат записок, авто-перевод на нити и шапка текущей записки — по origin, как в query-prep.
+
+    Папка часто отстаёт от origin (crmvega 28.11.2026 — на 62 коммита): по ней prep не видел `docs/handoff/`.
+    Авто-нити: в формате «один файл» лежит записка ДРУГОЙ нити → проект переводится на нити, чтобы её не
+    затереть (18.11 и 27.11 так пропали две непринятые записки crmvega). Рубильник: HANDOFF_NO_AUTOTHREADS=1.
+    """
+    ref = remote_ref(project)
+    if ref:
+        g = lambda *a: sh(["git", *a], str(project))
+        threaded = any(n.endswith(".md") for n in g("ls-tree", "--name-only", ref, "docs/handoff/").splitlines())
+        read = lambda p: g("show", f"{ref}:{p}")
+    else:
+        threaded = (project / "docs" / "handoff").is_dir()
+        read = lambda p: (project / p).read_text(encoding="utf-8") if (project / p).exists() else ""
+    src = ref or "локальная папка"
+    migrate = None
+    if not threaded and os.environ.get("HANDOFF_NO_AUTOTHREADS") != "1":
+        old = read("docs/HANDOFF.md")
+        other = note_thread(old) if old else ""
+        if old and (not other or slugify(other) != slug):
+            oslug = slugify(other) if other else "old"
+            oslug = oslug if oslug != slug else f"{oslug}-old"
+            status = re.search(r"^Статус:\s*(.+?)\s*$", old, re.M)
+            migrate = {"slug": oslug, "base": other or "(записка старого вида без нити)",
+                       "status": status.group(1) if status else "?"}
+            threaded = True
+    path = f"docs/handoff/{slug}.md" if threaded else "docs/HANDOFF.md"
+    text = read(path)
+    head = (f"записка: {path} ({src})\n" + "".join(text.splitlines(keepends=True)[:6])) if text \
+        else f"записка: {path} — нет (новая)"
+    return {"threads": threaded, "migrate": migrate, "src": src, "header": head}
 
 
 def cmd_prep(sid: str) -> None:
@@ -361,17 +394,24 @@ def cmd_prep(sid: str) -> None:
     base = strip_emoji_prefix(title)
     slug = slugify(base) if base else "main"
     mode = "Б (вики пишет агент — контекст выше 90% окна)" if info["last_ctx"] > 0.9 * info["window"] else "А (слепок пишешь ты)"
+    layout = note_layout(project, slug)
     info.update({"dir": str(out), "title": title, "base": base, "slug": slug,
-                 "threads": (project / "docs" / "handoff").is_dir(), "dialog_tokens": len(dialog) // 3})
+                 "threads": layout["threads"], "migrate": layout["migrate"], "dialog_tokens": len(dialog) // 3})
     (out / "stats.json").write_text(json.dumps(info, ensure_ascii=False, indent=1))
     print(f"ЗАМЕР: {line}")
     print(f"ЛИМИТЫ: {lim}")
     print(f"РЕЖИМ: {mode}")
     print(f"ПАПКА: {out}  (dialog.md ~{fmt_k(len(dialog) // 3)} токенов, context.md, stats.json)")
     print(f"ЧАТ: «{title or '(без названия)'}» · база «{base or '?'}» · нить/slug: {slug} · "
-          f"формат: {'по нитям (docs/handoff/)' if info['threads'] else 'один файл docs/HANDOFF.md'}")
+          f"формат: {'по нитям (docs/handoff/)' if info['threads'] else 'один файл docs/HANDOFF.md'} "
+          f"(по {layout['src']})")
+    if layout["migrate"]:
+        mg = layout["migrate"]
+        print(f"⚠️ АВТО-НИТИ: в docs/HANDOFF.md записка другой нити «{mg['base']}» (статус: {mg['status']}) — "
+              f"раскладчик переводит проект на нити: её дословно в docs/handoff/{mg['slug']}.md, свою — в "
+              f"docs/handoff/{slug}.md, docs/HANDOFF.md — оглавление (рубильник HANDOFF_NO_AUTOTHREADS=1)")
     print(f"НАЧАЛО СЕССИИ: {info['started']}")
-    print(note_header(project, slug))
+    print(layout["header"])
     print(f"ТРАНСКРИПТ: {main}")
 
 
