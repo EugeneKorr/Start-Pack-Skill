@@ -5,7 +5,7 @@
     measure.py stats  [--session ID]            токены, лимиты (текст + JSON)
     measure.py dialog [--session ID] [--out F]  очищенный разговор (без вывода команд)
     measure.py prep   [--session ID]            всё для хендоффа одним вызовом → ~/.claude/handoff/<ID>/
-    measure.py query-prep                       что принимать новой сессии: записки, неразложенные слепки
+    measure.py query-prep                       что принимать новой сессии: записки, зависшие, связи, неразложенные слепки
     measure.py gauge                            строка для шапки (хук UserPromptSubmit); молчит ниже порога
     measure.py limits                           лимиты подписки одной строкой
 
@@ -340,6 +340,37 @@ def note_thread(text: str) -> str:
     return m.group(1) if m else ""
 
 
+def note_date(text: str):
+    """Дата, от которой считать «зависание»: позднейшая из «Обновлено:» и «Ожидание подтверждено:»; None — нет дат."""
+    found = []
+    for label in ("Обновлено", "Ожидание подтверждено"):
+        m = re.search(rf"^{label}:\s*(\d{{4}}-\d{{2}}-\d{{2}})", text, re.M)
+        if m:
+            try:
+                found.append(datetime.strptime(m.group(1), "%Y-%m-%d").date())
+            except ValueError:
+                pass
+    return max(found) if found else None
+
+
+def is_unaccepted(status: str) -> bool:
+    """«НЕ ПРИНЯТА» / «НОВАЯ» — ждёт приёма; «ПРИНЯТА …» и «ЗАКРЫТА …» — нет."""
+    return "НЕ ПРИНЯТА" in status or "НОВАЯ" in status
+
+
+def note_links(text: str) -> list[tuple[str, str, str]]:
+    """Раздел «### Связи с нитями»: строки «- зависит от: <slug> — <что>» / «- блокирует: <slug> — <что>»."""
+    m = re.search(r"^###\s*Связи с нитями\s*$(.*?)(?=^##|\Z)", text, re.M | re.S)
+    if not m:
+        return []
+    out = []
+    for line in m.group(1).splitlines():
+        lm = re.match(r"^\s*[-•*]\s*(зависит от|блокирует):\s*([a-z0-9][a-z0-9-]*)\s*(?:[—–-]\s*(.*))?$", line)
+        if lm:
+            out.append((lm.group(1), lm.group(2), (lm.group(3) or "").strip()))
+    return out
+
+
 def note_layout(project: Path, slug: str) -> dict:
     """Формат записок, авто-перевод на нити и шапка текущей записки — по origin, как в query-prep.
 
@@ -454,6 +485,9 @@ def cmd_query_prep(sid: str) -> None:
                  else ["docs/HANDOFF.md"])
         read = lambda p: (project / p).read_text(encoding="utf-8") if (project / p).exists() else ""
     print(f"ФОРМАТ: {'по нитям' if threaded else 'один файл'}")
+    today = datetime.now().date()
+    stale_days = int(os.environ.get("HANDOFF_STALE_DAYS", "7") or 0)  # рубильник: 0 — не искать зависшие
+    parsed: dict[str, dict] = {}
     for n in notes:
         if Path(n).name in ("INDEX.md", "README.md"):
             continue
@@ -463,6 +497,32 @@ def cmd_query_prep(sid: str) -> None:
         head = text.splitlines()[:4]
         status = next((h for h in head if h.startswith("Статус:")), "Статус: ?")
         print(f"ЗАПИСКА: {n} · {status} · {head[0][:90] if head else ''}")
+        parsed[n] = {"status": status, "updated": note_date(text), "links": note_links(text),
+                     "thread": note_thread(text) or Path(n).stem}
+    # зависшие: записку написали, а принять никто не пришёл (с 02.12.2026)
+    for n, p in parsed.items():
+        if not stale_days or not is_unaccepted(p["status"]) or not p["updated"]:
+            continue
+        age = (today - p["updated"]).days
+        if age > stale_days:
+            print(f"⏳ ЗАВИСЛА: {n} · нить «{p['thread']}» · не принята {age} дн. (с {p['updated']:%d.%m}) — "
+                  f"спроси один раз: закрыть / слить / оставить")
+    # связи между нитями — только у непринятых записок (их и будут принимать)
+    for n, p in parsed.items():
+        if not is_unaccepted(p["status"]):
+            continue
+        for kind, slug, what in p["links"]:
+            target = f"docs/handoff/{slug}.md"
+            if target not in parsed:
+                print(f"СВЯЗЬ: {n} · {kind} {slug} — записки такой нет ({what})")
+                continue
+            t = parsed[target]
+            since = p["updated"].isoformat() if p["updated"] else ""
+            log = (sh(["git", "log", ref, f"--since={since}", "--format=%h %ad %s", "--date=short", "--",
+                       target], str(project)).splitlines() if ref and since else [])
+            changed = f"коммитов в ней с {p['updated']:%d.%m}: {len(log)}, последний: {log[0]}" if log \
+                else ("без изменений с даты записки" if ref else "изменения не проверены (нет origin)")
+            print(f"СВЯЗЬ: {n} · {kind} «{t['thread']}» ({what}) · {t['status']} · {changed}")
     # неразложенные слепки этого проекта (агент упал или сессию закрыли раньше)
     proj_key = main.parent.name
     for d in sorted(HANDOFF_DIR.glob("*/dump.md")):
