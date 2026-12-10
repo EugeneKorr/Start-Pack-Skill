@@ -413,7 +413,7 @@ def cmd_prep(sid: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
     dialog = dialog_text(main)
     (out / "dialog.md").write_text(dialog, encoding="utf-8")
-    since = (info["started"] or "")[:10]
+    since = info["started"] or ""  # полное время (ISO, UTC): дата без времени у git — «эта дата в текущее время суток», коммиты начала дня терялись (11.12.2026)
     git = sh(["git", "log", "--oneline", f"--since={since}"], str(project)) if since else ""
     prs = sh(["gh", "pr", "list", "--state", "merged", "--limit", "30",
               "--json", "number,title,mergedAt", "--jq", ".[] | \"#\\(.number) \\(.mergedAt[:10]) \\(.title)\""], str(project))
