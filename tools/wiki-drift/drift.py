@@ -5,7 +5,7 @@
 Точка отсчёта — verified_commit (если он предок проверяемой ветки), иначе последний коммит страницы.
 Всё читается из origin/<ветка>, не из рабочей папки. Только стандартная библиотека и git.
 
-Рубильник: файл wiki/.drift.json в репозитории. Нет файла — проверка выключена (выход 0).
+Рубильник: файл wiki/.drift.json в origin/<ветка> (нет там — в рабочей папке). Нет файла — проверка выключена (выход 0, без fetch).
 
 Запуск:
     python3 -I drift.py [--repo PATH] [--json] [--pages P ...] [--paths F ...] [--since ISO] [--ref REF] [--no-fetch]
@@ -41,12 +41,15 @@ def git(repo: Path, *args: str, check: bool = False) -> str:
     return res.stdout.rstrip("\n") if res.returncode == 0 else ""
 
 
-def load_config(repo: Path) -> Optional[Dict[str, Any]]:
-    """Читает wiki/.drift.json рабочей папки; нет файла — None (проверка выключена)."""
-    path = repo / CONFIG
-    if not path.is_file():
-        return None
-    cfg = json.loads(path.read_text(encoding="utf-8"))
+def load_config(repo: Path, ref: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Читает wiki/.drift.json из ref (папка может стоять на старом коммите), иначе из рабочей папки; нет — None."""
+    raw = git(repo, "show", f"{ref}:{CONFIG}") if ref else ""
+    if not raw:
+        path = repo / CONFIG
+        if not path.is_file():
+            return None
+        raw = path.read_text(encoding="utf-8")
+    cfg = json.loads(raw)
     cfg.setdefault("include", ["wiki/*.md"])
     cfg.setdefault("exclude", [])
     cfg.setdefault("extensions", DEFAULT_EXT)
@@ -337,16 +340,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         ap.add_argument("pages", nargs="+")
     args = ap.parse_args(argv)
     repo = Path(git(Path(args.repo), "rev-parse", "--show-toplevel") or args.repo)
-    cfg = load_config(repo)
-    if cfg is None:
-        print(f"drift: выключено (нет {CONFIG})")
-        return 0
     try:
+        local_ref = resolve_ref(repo, args.ref, fetch=False)[0]
+        cfg = load_config(repo, local_ref)
+        if cfg is None:
+            print(f"drift: выключено (нет {CONFIG})")
+            return 0
         if cmd == "stamp":
-            return cmd_stamp(repo, resolve_ref(repo, args.ref, fetch=False)[0], args.pages)
+            return cmd_stamp(repo, local_ref, args.pages)
         if cmd == "fields":
-            return cmd_fields(repo, resolve_ref(repo, args.ref, fetch=False)[0], args.pages)
+            return cmd_fields(repo, local_ref, args.pages)
         ref, note = resolve_ref(repo, args.ref, fetch=not args.no_fetch)
+        cfg = load_config(repo, ref) or cfg
         paths: Optional[Set[str]] = set(args.paths) if args.paths is not None else None
         if args.since:
             since_files = changed_since(repo, ref, args.since)

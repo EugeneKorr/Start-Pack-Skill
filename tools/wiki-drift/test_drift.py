@@ -176,10 +176,18 @@ class Repo(unittest.TestCase):
         self.assertEqual((rows["wiki/page.md"]["broken"], rows["wiki/page.md"]["anchors"]), ([], ["src/a.py"]))
 
     def test_disabled_without_config(self) -> None:
-        (self.repo / "wiki/.drift.json").unlink()
+        sh(self.repo, "rm", "-q", "wiki/.drift.json")
+        sh(self.repo, "commit", "-qm", "off")
         out = subprocess.run([sys.executable, "-I", str(Path(drift.__file__)), "--repo", str(self.repo)],
                              capture_output=True, text=True)
         self.assertEqual((out.returncode, "выключено" in out.stdout), (0, True))
+
+    def test_config_from_ref_when_folder_is_behind(self) -> None:
+        (self.repo / "wiki/.drift.json").unlink()  # папка «отстала»: файла нет, а в ветке он есть
+        out = subprocess.run([sys.executable, "-I", str(Path(drift.__file__)), "--repo", str(self.repo),
+                              "--ref", "main"], capture_output=True, text=True).stdout
+        self.assertIn("вики и код:", out)
+        self.assertEqual(drift.load_config(self.repo, "main")["anchor_ignore"], ["src/noise.py"])
 
     def test_cli_json(self) -> None:
         self.commit_code("x = 5\n", "change a")
