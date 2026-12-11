@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Страница карточек сверки http://127.0.0.1:8779/ — всегда запущена, слушает только 127.0.0.1.
+     Удалить: launchctl bootout gui/$(id -u)/com.evgenij.sverka-page && rm этого файла. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.evgenij.sverka-page</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/bin/python3</string><string>-I</string><string>/Users/evgenij/.claude/tools/sverka/page.py</string></array>
+  <key>WorkingDirectory</key><string>/Users/evgenij/.claude/tools/sverka</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/Users/evgenij/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/evgenij/.claude/tools/sverka/logs/page.out.log</string>
+  <key>StandardErrorPath</key><string>/Users/evgenij/.claude/tools/sverka/logs/page.err.log</string>
+</dict>
+</plist>
