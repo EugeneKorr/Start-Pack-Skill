@@ -1,0 +1,8 @@
+{
+ "mode": "dry",
+ "max_cards": 10,
+ "window_limit": 50,
+ "port": 8779,
+ "model": "sonnet",
+ "timeout_min": 40
+}

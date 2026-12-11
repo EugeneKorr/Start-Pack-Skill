@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Поддельный claude -p: событие init, правки файлов из $FAKE_CLAUDE_EDITS (JSON путь→текст), итог $FAKE_CLAUDE_RESULT."""
+import json, os, sys
+from pathlib import Path
+sys.stdin.read()
+mcp = json.loads(os.environ.get("FAKE_CLAUDE_MCP", "[]"))
+print(json.dumps({"type": "system", "subtype": "init", "tools": ["Read", "Edit", "Write", "Grep", "Glob"],
+                  "mcp_servers": mcp, "permissionMode": "dontAsk"}), flush=True)
+for path, text in json.loads(os.environ.get("FAKE_CLAUDE_EDITS", "{}")).items():
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+print(json.dumps({"type": "result", "result": os.environ.get("FAKE_CLAUDE_RESULT", "{}"), "total_cost_usd": 0.12,
+                  "num_turns": 3, "usage": {}, "permission_denials": [], "is_error": False}), flush=True)

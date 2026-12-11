@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Еженедельная сверка документации с кодом и уборка рабочих копий: понедельник 03:17 по часам Мака;
+     вторник и среда — повтор, только если на этой неделе модель не отработала (окно > 50 %; решение Евгения 11.12.2026).
+     caffeinate -i — Мак не засыпает от простоя, пока идёт сверка.
+     Мак спал — запуск при пробуждении; выключен или без входа — не запускается (решение Евгения 11.12.2026: без pmset).
+     Рубильник: файл ~/.claude/tools/sverka/OFF. Удалить: launchctl bootout gui/$(id -u)/com.evgenij.sverka && rm этого файла. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.evgenij.sverka</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/bin/caffeinate</string><string>-i</string><string>/usr/bin/python3</string><string>-I</string><string>/Users/evgenij/.claude/tools/sverka/sverka.py</string><string>run</string><string>--scheduled</string></array>
+  <key>WorkingDirectory</key><string>/Users/evgenij/.claude/tools/sverka</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/Users/evgenij/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>17</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>17</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>17</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>/Users/evgenij/.claude/tools/sverka/logs/launchd.out.log</string>
+  <key>StandardErrorPath</key><string>/Users/evgenij/.claude/tools/sverka/logs/launchd.err.log</string>
+</dict>
+</plist>
