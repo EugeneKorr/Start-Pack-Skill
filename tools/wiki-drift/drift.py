@@ -187,6 +187,8 @@ def check_page(repo: Path, ref: str, page: str, cfg: Dict[str, Any], files: Set[
             if raw.startswith(pf):
                 raw = raw[len(pf):]
                 break
+        while raw.startswith("../"):  # относительная ссылка markdown из wiki/ на файл выше: ../backend/x.ts
+            raw = raw[3:]
         if raw.startswith("private/") or raw in meta["drift_skip"]:
             continue
         kind, real = resolve_path(raw, files, by_tail)
