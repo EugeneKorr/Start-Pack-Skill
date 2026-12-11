@@ -106,6 +106,25 @@ class Targets(unittest.TestCase):
             cfg["people"] = False
             self.assertEqual(mechanics.targets(survey(repo, base, 7), cfg, None)["people"], {})
 
+    def test_empty_anchor_diff_not_written(self) -> None:
+        from helpers import make_ctx
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            repo = make_repo(root, "p", {"wiki/a.md": "a", "wiki/b.md": "b", "src/x.js": "1", "src/y.js": "1"})
+            base = sh(repo, "rev-parse", "HEAD")
+            commit(repo, {"src/x.js": "2", "wiki/b.md": "b2"}, "c", push=True)
+            sv = survey(repo, base, 7)
+            tg = {"internal": {"wiki/a.md": ["x"], "wiki/b.md": ["y"]}, "people": {}}
+            drift = {"pages": [{"page": "wiki/a.md", "anchors": ["src/x.js"], "cursor": base},
+                               {"page": "wiki/b.md", "anchors": ["src/y.js"], "cursor": base}]}
+            folder = root / "export"
+            text = mechanics.write_materials(make_ctx(root / "base", root / "scratch"), sv, tg, drift, folder)
+            diffs = folder / ".sverka" / "diffs"
+            self.assertTrue((diffs / "wiki__a.md.diff").read_text(encoding="utf-8").strip())
+            self.assertFalse((diffs / "wiki__b.md.diff").exists())   # якорь src/y.js не менялся
+            self.assertIn(".sverka/diffs/wiki__a.md.diff", text)
+            self.assertIn("не менялись", text)
+
 
 class Validate(unittest.TestCase):
     def setUp(self) -> None:
@@ -120,7 +139,7 @@ class Validate(unittest.TestCase):
             g.setdefault("exclude", [])
         self.tg = {"internal": {"wiki/a.md": ["x"]}, "people": {"answers": {"files": [], "why": []}}}
         self.card = {"file": "docs/client-answers/price.md", "group": "answers", "before": "Цена 10 €.",
-                     "after": "Цена 12 €.", "commit": "abc", "why": "тариф", "test_file": None}
+                     "after": "Цена 12 €.", "commit": "abc1234", "why": "тариф", "test_file": None}
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -136,6 +155,12 @@ class Validate(unittest.TestCase):
         self.assertEqual(res["checked"], ["wiki/a.md"])
         self.assertEqual(len(res["cards"]), 1)
         self.assertEqual(res["cards"][0]["fp"], validate.fingerprint(self.card["file"], "Цена 10 €.", "Цена 12 €."))
+
+    def test_commit_not_sha_is_dropped(self) -> None:
+        patches = {"docs/client-answers/price.md": "+Цена 12 €."}
+        res = self.run_v({"cards": [dict(self.card, commit="неизвестен")]}, patches)
+        self.assertEqual(res["cards"][0]["commit"], "")
+        self.assertEqual(self.run_v({"cards": [self.card]}, patches)["cards"][0]["commit"], "abc1234")
 
     def test_fatal_cases(self) -> None:
         res = self.run_v({"cards": []}, {"src/x.js": "+1", "docs/client-answers/price.md": "+x"})
