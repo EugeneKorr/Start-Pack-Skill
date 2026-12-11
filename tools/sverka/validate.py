@@ -23,6 +23,7 @@ SECRET_RES = [
 ]
 CARRIER_RE = re.compile(r"(?i)\b(?:correos|gls|seur|mrw|dhl|ups|fedex|nacex|ctt|inpost|packlink|sendcloud)\b")
 COURIER_RE = re.compile(r"(?i)курьер")
+SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 VY_RE = re.compile(r"(?<=[^.!?\s]\s)(?:Вы|Вас|Вам|Вами|Ваш\w*)\b")
 
 
@@ -76,6 +77,9 @@ def validate(answer: Dict[str, Any], patches: Dict[str, str], cfg: Dict[str, Any
             card = dict(raw)   # модель может вернуть null или число — дальше везде ждём строки
             for key in ("file", "group", "before", "after", "commit", "why", "test_note"):
                 card[key] = "" if card.get(key) is None else str(card[key])
+            if not SHA_RE.fullmatch(card["commit"].strip()):
+                # «неизвестен» и прочий текст вместо sha: отчёт резал его до 9 знаков, страница строила битую ссылку
+                card["commit"] = ""
             card["test_file"] = str(card["test_file"]) if card.get("test_file") else None
             cards.append(card)
     card_files = {c["file"] for c in cards}

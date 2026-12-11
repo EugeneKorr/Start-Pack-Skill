@@ -95,9 +95,12 @@ def write_materials(ctx: Ctx, sv: Survey, tg: Dict[str, Any], drift: Optional[Di
         row = rows.get(path)
         if row and row["anchors"] and row["cursor"]:
             diff = git(sv.repo, "diff", row["cursor"], sv.head, "--", *row["anchors"])
-            name = path.replace("/", "__") + ".diff"
-            (mat / "diffs" / name).write_text(diff[:limit], encoding="utf-8")
-            lines.append(f"  дифф якорей с прошлой сверки: .sverka/diffs/{name}")
+            if diff.strip():
+                name = path.replace("/", "__") + ".diff"
+                (mat / "diffs" / name).write_text(diff[:limit], encoding="utf-8")
+                lines.append(f"  дифф якорей с прошлой сверки: .sverka/diffs/{name}")
+            else:   # пустой файл модель принимала за поломку выжимки (пробная ночь 11.12.2026)
+                lines.append("  якоря страницы с прошлой сверки не менялись — сверяй по текущему коду")
     lines += ["", "## Тексты для людей (только карточки, по одной на файл)"]
     for gid, entry in sorted(tg["people"].items()):
         lines.append(f"- группа {gid}: файлы {', '.join(entry['files'])}; задевший код: {', '.join(entry['why'][:20])}")
