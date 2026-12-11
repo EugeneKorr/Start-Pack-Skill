@@ -13,7 +13,7 @@
 Затем:
 1. Проверь наличие schema.md в целевой wiki-директории. Если нет — создай директорию и базовую schema.md
 2. Синтезируй контент источника в одну или несколько wiki-страниц (не копируй дословно)
-3. Для каждой страницы создай .md файл с frontmatter: title, tags, created, updated, sources, scope, page_type, related
+3. Для каждой страницы создай .md файл с frontmatter: title, tags, created, updated, sources, scope, page_type, related; поля `verified_commit`, `verified_at`, `drift_add`, `drift_skip`, если есть, сохраняй как были
 4. Обнови или создай index.cache.json
 5. Добавь запись в log.jsonl: {timestamp, operation, slugs}
 6. Выведи краткий отчёт: какие страницы созданы/обновлены
