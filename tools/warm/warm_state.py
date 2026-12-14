@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Скользящий прогрев кэша (/warm): состояние, расписание и решение «пинг или пропуск».
 
-Схема (с 19.11.2026): один повторяющийся таймер Claude Code каждые 10 минут шлёт в сессию сообщение
-«Пинг прогрева кэша…». Хук UserPromptSubmit решает, нужен ли пинг: если нужен — пропускает сообщение
-к модели, если нет — отклоняет его до модели (бесплатно, проверено 19.11). Любое другое сообщение в сессию
-(твоё, уведомление фоновой задачи, от соседней сессии) вызывает обращение к модели, то есть само греет кэш:
-оно сбрасывает счёт пингов и откладывает прогрев.
+Схема с 14.12.2026 — цепочка РАЗОВЫХ таймеров (`chain`): /warm ставит один разовый таймер на +55 мин; каждый пинг
+сам ставит следующий (хук говорит, на какое время), после N-го — тишина. Причина: VS Code показывает каждый
+отклонённый хуком тик строкой «UserPromptSubmit operation blocked by hook» — при прежнем тике раз в 10 минут это
+~6 строк в час во время работы и десятки за вечер после последнего пинга (жалоба Евгения 14.12.2026).
+Хук ничего не отклоняет: тик раньше срока (ты писал после постановки таймера, кэш тёплый) пропускается к модели с
+указанием переставить таймер; твоё сообщение сбрасывает счёт пингов и, если цепочка оборвалась, просит поставить
+таймер заново (один вызов CronCreate при возвращении).
+Старая схема (с 19.11.2026, без поля `chain`): повторяющийся тик раз в 10 минут, хук отклоняет лишние тики —
+понимается как раньше, пока сессию не перезапустят /warm.
 
 Команды:
   plan [N]  — записать состояние (N пингов после каждой паузы, по умолчанию 5, максимум 8), напечатать
-              `cron <выражение>` для таймера и `cold ЧЧ:ММ` (когда остынет кэш, если уйти прямо сейчас);
+              `once <выражение>` для первого разового таймера и `cold ЧЧ:ММ` (когда остынет кэш, если уйти сейчас);
   clear     — убрать состояние; печатает «WARM: был активен» или «WARM: не было»;
   hook      — для UserPromptSubmit (читает JSON со стандартного ввода).
 
@@ -27,8 +31,11 @@ from pathlib import Path
 from typing import Any
 
 STATE_DIR = Path(os.environ.get("WARM_STATE_DIR") or Path.home() / ".claude" / "warm")
-INTERVAL_MIN = 45   # расчётный шаг пингов для «warm до» (тик раз в 10 мин, пинг через 38–48 мин); кэш живёт 60 мин
-DUE_MIN = 38        # пинг нужен, если с последнего обращения к модели прошло не меньше; тик раз в 10 мин и сдвиг планировщика до 5 мин оставляют запас до 60
+INTERVAL_MIN = 45   # старая схема: расчётный шаг пингов для «warm до» (тик раз в 10 мин, пинг через 38–48 мин)
+DUE_MIN = 38        # старая схема: пинг нужен, если с последнего обращения к модели прошло не меньше
+CHAIN_STEP_MIN = 55  # цепочка: следующий разовый таймер через 55 мин (по минуту вниз — 54–55 мин); кэш живёт 60 (просьба Евгения 14.12)
+CHAIN_DUE_MIN = 50   # цепочка: тик считается пингом, если с последнего обращения к модели прошло не меньше
+TICK_TEXT = "Пинг прогрева кэша: тик. Без указания хука — одна строка «тик» с шапкой."
 CACHE_TTL_MIN = 60
 DEFAULT_PINGS = 5
 MAX_PINGS = 8
@@ -80,10 +87,29 @@ def base_time(st: dict[str, Any]) -> float:
     return max(float(st.get("last_activity", 0)), float(st.get("last_ping", 0)))
 
 
+def step_min(st: dict[str, Any]) -> int:
+    """Шаг пингов: 55 мин в цепочке, 45 в старой схеме."""
+    return CHAIN_STEP_MIN if st.get("chain") else INTERVAL_MIN
+
+
 def cold_time(st: dict[str, Any]) -> float:
     """Когда остынет кэш, если больше ничего не придёт и оставшиеся пинги дойдут."""
     left = max(0, int(st["n"]) - int(st.get("done", 0)))
-    return base_time(st) + left * INTERVAL_MIN * 60 + CACHE_TTL_MIN * 60
+    return base_time(st) + left * step_min(st) * 60 + CACHE_TTL_MIN * 60
+
+
+def once_at(t: float) -> tuple[float, str]:
+    """Время следующего разового таймера (t + 55 мин, по минуту вниз) и cron-выражение для CronCreate."""
+    d = dt.datetime.fromtimestamp(t + CHAIN_STEP_MIN * 60).replace(second=0, microsecond=0)
+    return d.timestamp(), f"{d.minute} {d.hour} {d.day} {d.month} *"
+
+
+def arm_text(t: float, tick: bool = True) -> tuple[float, str]:
+    """Указание модели поставить следующий разовый таймер; возвращает его время. tick — ответ на тик (без лишнего)."""
+    at, cron = once_at(t)
+    text = (f"Поставь следующий разовый таймер прогрева: CronCreate с cron «{cron}», recurring: false, текст "
+            f"«{TICK_TEXT}» (схема не загружена — сначала ToolSearch select:CronCreate).")
+    return at, text + (" Других инструментов не вызывай." if tick else "")
 
 
 def cmd_plan(arg: str | None) -> None:
@@ -97,11 +123,12 @@ def cmd_plan(arg: str | None) -> None:
         print(f"NOTE больше {MAX_PINGS} пингов не ставлю: прогрев дольше ~8 ч не окупается")
     n = max(1, min(MAX_PINGS, n))
     t = now()
-    st = {"n": n, "done": 0, "last_activity": t, "last_ping": 0.0, "started": t}
+    at, cron = once_at(t)
+    st = {"n": n, "done": 0, "last_activity": t, "last_ping": 0.0, "started": t, "chain": True, "next_at": at}
     f = state_file()
     if f:
         save(f, st)
-    print(f"cron {TICK_CRON}")
+    print(f"once {cron}")
     print(f"pings {n}")
     print(f"cold {hhmm(cold_time(st))}")
 
@@ -164,11 +191,53 @@ def handle_tick(f: Path, st: dict[str, Any]) -> None:
     emit(context=text + " " + header_hint(cold_time(st)))
 
 
-def handle_activity(f: Path, st: dict[str, Any]) -> None:
-    """Любое другое сообщение (обращение к модели): сбросить счёт пингов, показать «warm до»."""
-    st["done"], st["last_activity"], st["last_ping"] = 0, now(), 0.0
+def handle_chain_tick(f: Path, st: dict[str, Any]) -> None:
+    """Цепочка: разовый таймер сработал. Ничего не отклоняем — отклонение видно в VS Code строкой «blocked»."""
+    t = now()
+    n, done = int(st["n"]), int(st.get("done", 0))
+    if done >= n:
+        st["next_at"] = 0.0
+        save(f, st)
+        emit(context="Это лишний тик прогрева: все пинги сделаны. Ответь ОДНОЙ строкой: шапка и «прогрев завершён». "
+                     "Таймер не ставь, ничего не запускай.")
+        return
+    if t - base_time(st) < CHAIN_DUE_MIN * 60:
+        # Ты писал после постановки таймера — кэш тёплый, пинг не нужен: только переставить таймер на +55 от сообщения.
+        at, arm = arm_text(base_time(st))
+        st["next_at"] = at
+        save(f, st)
+        emit(context=f"Это тик прогрева раньше срока (кэш тёплый). {arm} Затем ответь ОДНОЙ строкой: шапка и "
+                     f"«таймер прогрева на {hhmm(at)}». " + header_hint(cold_time(st)))
+        return
+    k = done + 1
+    st["done"], st["last_ping"] = k, t
+    text = f"Это пинг прогрева кэша {k}/{n}."
+    if k < n:
+        at, arm = arm_text(t)
+        st["next_at"] = at
+        text += f" {arm} Затем ответь ОДНОЙ строкой: шапка и слова «прогрев {k}/{n}»."
+    else:
+        st["next_at"] = 0.0
+        text += (f" Это последний пинг: таймер НЕ ставь. Ответь ОДНОЙ строкой: шапка и слова «прогрев {k}/{n}, "
+                 f"кэш остынет в {hhmm(cold_time(st))}». Ничего не запускай.")
     save(f, st)
-    emit(context=header_hint(cold_time(st)))
+    emit(context=text + " " + header_hint(cold_time(st)))
+
+
+def handle_activity(f: Path, st: dict[str, Any]) -> None:
+    """Любое другое сообщение (обращение к модели): сбросить счёт пингов, показать «warm до».
+
+    Цепочка: если таймера впереди нет (оборвалась после последнего пинга или не поставлен), попросить поставить заново.
+    """
+    t = now()
+    st["done"], st["last_activity"], st["last_ping"] = 0, t, 0.0
+    extra = ""
+    if st.get("chain") and float(st.get("next_at", 0)) <= t:
+        at, arm = arm_text(t, tick=False)
+        st["next_at"] = at
+        extra = f"Отдельно, НЕ для шапки и не для ответа по сути: прогрев кэша на паузе. {arm} Сделай это одним вызовом в начале ответа и не упоминай. "
+    save(f, st)
+    emit(context=extra + header_hint(cold_time(st)))
 
 
 def cmd_hook() -> None:
@@ -190,7 +259,7 @@ def cmd_hook() -> None:
         if not is_sliding(st):
             handle_legacy(st)
         elif is_tick:
-            handle_tick(f, st)
+            (handle_chain_tick if st.get("chain") else handle_tick)(f, st)
         else:
             handle_activity(f, st)
     except Exception:
