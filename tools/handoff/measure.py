@@ -35,6 +35,12 @@ STATUSLINE_FILE = HOME / ".claude" / "usage" / "latest.json"
 GAUGE_MIN_CTX = 200_000       # ниже — счётчик молчит (с 04.11: было 150 тыс.)
 GAUGE_LEVELS = [(400_000, "🔴"), (300_000, "🟡"), (200_000, "🟢")]  # цвет строки по объёму контекста
 GAUGE_REMIND_CTX = 350_000    # с этого объёма — напоминание о /handoff-ingest
+# С этого объёма — авто-передача дел в конце закрытой задачи (с 15.12.2026; 36 % сессий доходят до 400 тыс.).
+# Рубильник: HANDOFF_AUTO_CTX=0 в окружении — только напоминание, как раньше.
+GAUGE_AUTO_CTX = int(os.environ.get("HANDOFF_AUTO_CTX", "400000") or 0)
+# Сообщения не от пользователя: пинги прогрева, соседние сессии, сами команды передачи дел — авто-передачу не будят.
+AUTO_SKIP_MARKS = ("Пинг прогрева кэша", "<agent-message", "<cross-session-message", "Another Claude session",
+                   "handoff-ingest", "handoff-query")
 GAUGE_WINDOW_WARN = 0.80      # доля окна модели, после которой предупреждаем об автосжатии
 HANDOFF_CALLS = 5             # обращений с полным контекстом у хендоффа-«слепка»
 DEFAULT_CALLS_PER_Q = 7       # пока в сессии меньше 3 вопросов
@@ -553,8 +559,48 @@ def tail_entries(path: Path) -> list[dict]:
     return out
 
 
+def hook_input() -> dict:
+    """JSON хука UserPromptSubmit со стандартного ввода; пусто — при ручном запуске или ошибке."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return {}
+        data = json.loads(sys.stdin.read() or "{}")
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def has_handoff_notes(cwd: str) -> bool:
+    """В папке (или выше, до корня репозитория) есть записки передачи дел: docs/HANDOFF.md или docs/handoff/."""
+    try:
+        d = Path(cwd).resolve()
+    except (OSError, RuntimeError):
+        return False
+    for cand in (d, *d.parents):
+        if (cand / "docs" / "HANDOFF.md").is_file() or (cand / "docs" / "handoff").is_dir():
+            return True
+        if (cand / ".git").exists() or cand == HOME:
+            return False
+    return False
+
+
+def auto_handoff_text(ctx: int, prompt: str, cwd: str) -> str:
+    """Указание на авто-передачу дел или пустая строка (тогда — обычное напоминание)."""
+    if not GAUGE_AUTO_CTX or ctx < GAUGE_AUTO_CTX:
+        return ""
+    if any(m in prompt[:400] for m in AUTO_SKIP_MARKS) or not has_handoff_notes(cwd):
+        return ""
+    return ("\nОтдельно, НЕ для шапки: контекст ≥400 тыс. — авто-передача дел. Сначала ответь на сообщение по сути. "
+            "Затем, если в этой сессии /handoff-ingest ещё НЕ выполнялся и задача этого сообщения закрыта (нет правок "
+            "посреди работы, нет открытого вопроса к пользователю, не идёт выкатка или PR в ожидании мерджа), напиши "
+            "одной строкой «🔴 400 тыс. — передаю дела» и в том же ответе выполни /handoff-ingest (инструмент Skill, "
+            "handoff-ingest). Задача не закрыта — одной строкой в конце: «🔴 400 тыс.: передам дела, как только "
+            "закроем <что>». /handoff-ingest уже выполнялся — одной строкой напомни открыть новую сессию по записке.")
+
+
 def cmd_gauge() -> None:
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    inp = hook_input()
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or inp.get("session_id")
     if not sid:
         return
     hits = glob.glob(str(PROJECTS / "*" / f"{sid}.jsonl"))
@@ -588,8 +634,10 @@ def cmd_gauge() -> None:
     if last_ctx >= GAUGE_WINDOW_WARN * window:
         parts.append(f"⚠️ {int(100 * last_ctx / window)}% окна — скоро автосжатие, хендофф сейчас")
     text = " · ".join(parts)
-    remind = ("\nОтдельно, НЕ для шапки: контекст ≥350 тыс. — в конце ответа одной строкой напомни о /handoff-ingest."
-              if last_ctx >= GAUGE_REMIND_CTX else "")
+    remind = auto_handoff_text(last_ctx, str(inp.get("prompt", "")), str(inp.get("cwd") or os.getcwd()))
+    is_ping = str(inp.get("prompt", "")).lstrip().startswith("Пинг прогрева кэша")
+    if not remind and last_ctx >= GAUGE_REMIND_CTX and not is_ping:
+        remind = "\nОтдельно, НЕ для шапки: контекст ≥350 тыс. — в конце ответа одной строкой напомни о /handoff-ingest."
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                       "additionalContext": f"Счётчик контекста (вторая строка шапки, как есть): {text}{remind}"}},
                      ensure_ascii=False))
